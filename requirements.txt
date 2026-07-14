@@ -1,0 +1,10 @@
+livekit-agents[google,deepgram,sarvam,silero,turn-detector]~=1.0
+livekit-plugins-google~=1.0
+livekit-plugins-deepgram~=1.0
+livekit-plugins-sarvam~=1.0
+livekit-plugins-silero~=1.0
+python-dotenv>=1.0.1
+orjson>=3.10.0
+httpx[http2]>=0.27.0
+uvloop>=0.19.0; sys_platform != "win32"
+websockets>=12.0
