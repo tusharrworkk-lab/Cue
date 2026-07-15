@@ -42,8 +42,8 @@ check("Deepgram STT (Nova-3, hi)", lambda: deepgram.STT(
     no_delay=True,
 ))
 openai_key = os.getenv("OPENAI_API_KEY") or "sk-shape-only-not-real"
-check("OpenAI LLM (GPT-4o-mini)", lambda: openai.LLM(
-    model="gpt-4o-mini",
+check("OpenAI LLM (GPT-5-nano)", lambda: openai.LLM(
+    model="gpt-5-nano",
     temperature=0.7,
     api_key=openai_key,
 ))
@@ -52,8 +52,8 @@ check("Sarvam TTS (Bulbul v3, hi-IN)", lambda: sarvam.TTS(
     speaker="shubh",
     target_language_code="hi-IN",
     speech_sample_rate=22050,
-    pace=1.05,
-    temperature=0.6,
+    pace=1.0,
+    temperature=0.9,
 ))
 # Multilingual turn detector can only load inside a job entrypoint (needs ctx) — skip in smoke.
 check("Multilingual turn detector (skipped: needs job ctx)", lambda: None)
