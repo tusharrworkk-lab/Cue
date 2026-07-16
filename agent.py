@@ -1,8 +1,9 @@
 """
-Hindi Voice AI Agent — Latency-Optimized
-========================================
-Pipeline: Silero VAD → Deepgram Nova-3 STT → OpenAI GPT-4o-mini LLM (via OpenAI) → Sarvam Bulbul v3 TTS
+Personal GTM Voice AI Agent — Latency-Optimized
+===============================================
+Pipeline: Silero VAD → Deepgram Nova-3 STT → OpenRouter (Llama 3.1 8B Instruct) LLM → Sarvam Bulbul v3 TTS
 Transport: LiveKit WebRTC
+Persona: User's personal go-to-market (sales/marketing) thinking partner.
 Target: Sub-700ms end-to-end conversational latency.
 
 LATENCY REDUCTION TECHNIQUES APPLIED
@@ -45,35 +46,35 @@ from livekit.agents.voice.turn import (
     TurnHandlingOptions,
 )
 from livekit.agents.voice import MetricsCollectedEvent
-from livekit.plugins import deepgram, groq, sarvam, silero
+from livekit.plugins import deepgram, openai as lk_openai, sarvam, silero
+
+# Lead-pipeline tools — let the agent pull leads from Apify and push them
+# to Google Sheets by voice. Requires APIFY_TOKEN, DEFAULT_SPREADSHEET_ID,
+# GOOGLE_SERVICE_ACCOUNT_JSON_PATH in .env (see apify_tools.py).
+try:
+    from apify_tools import LEAD_TOOLS  # noqa: F401
+except Exception as _e:  # noqa: BLE001
+    LEAD_TOOLS = []
+    logger = logging.getLogger("hindi-voice-agent")
+    logger.info(f"apify_tools not available: {_e}")
+
+# Email lookup tool — lets the agent check an email's context/importance
+# against a reference sheet you maintain (see email_lookup.py).
+try:
+    from email_lookup import lookup_email_context  # noqa: F401
+except Exception as _e:  # noqa: BLE001
+    lookup_email_context = None
+    logger = logging.getLogger("hindi-voice-agent")
+    logger.info(f"email_lookup not available: {_e}")
 
 # Optional: invisible outbound API hook (does NOT affect LLM/TTS/STT/VAD).
 # See api_layer.py for full details.
-#
-# DISABLED: api_layer is currently disconnected from the agent per request.
-# The module is still importable for future use; nothing is loaded,
-# no HTTP client is created, and no hooks are attached.
-#
-# To re-enable later:
-#   1. Uncomment the block below.
-#   2. Set API_LAYER_URL in .env (and optionally API_LAYER_TOKEN).
-#   3. Uncomment the _api_layer.attach(session) call in entrypoint().
-try:
-    from api_layer import APILayer  # noqa: F401  (kept importable; not constructed)
-    _api_layer = None  # set to APILayer() to re-enable
-except Exception as _e:  # noqa: BLE001
-    _api_layer = None
-    logger = logging.getLogger("hindi-voice-agent")
-    logger.info(f"api_layer not available: {_e}")
-
-# OBC form tools — let the agent answer questions about the OBC certificate
-# application form and trigger a PDF download by voice.
-# Requires obc_api.py running on OBC_API_URL (default http://localhost:8001).
-try:
-    from obc_tools import OBC_TOOLS  # noqa: F401
-except Exception as _e:  # noqa: BLE001
-    OBC_TOOLS = []
-    logger.info(f"obc_tools not available: {_e}")
+# api_layer.py is intentionally not imported here — the persona is personal
+# GTM assistant (no outbound CRM/webhook calls wired). Re-enable by:
+#   1. Adding: from api_layer import APILayer
+#   2. Constructing _api_layer = APILayer() with API_LAYER_URL in .env
+#   3. Calling _api_layer.attach(session) inside entrypoint()
+_api_layer = None
 
 # Force aiohttp to use the OS resolver (not the bundled aiODNS/pycares path)
 # This fixes intermittent "Could not contact DNS servers" on Windows.
@@ -189,27 +190,28 @@ async def entrypoint(ctx: JobContext) -> None:
     logger.info("✅ STT ready.")
 
     # ------------------------------------------------------------------
-    # 2. LLM — Groq llama-3.1-8b-instant.
-    #    Groq's LPU inference is ~5-10x faster than typical cloud LLMs.
-    #    llama-3.1-8b-instant is the smallest/fastest production model:
-    #      - Typical TTFT: 150-250ms (vs 500-1500ms on OpenAI)
-    #      - Free tier: 30 RPM / 14,400 requests/day
-    #      - Uses GROQ_API_KEY from .env
+    # 2. LLM — OpenRouter → meta-llama/llama-3.1-8b-instruct.
+    #    OpenRouter exposes an OpenAI-compatible endpoint, so we use the
+    #    livekit `openai` plugin and just point `base_url` at OpenRouter.
+    #      - Typical TTFT: 200-400ms (OpenRouter -> upstream provider)
+    #      - Uses OPENROUTER_API_KEY from .env
+    #    Model id follows OpenRouter's canonical slug for the Meta card.
     # ------------------------------------------------------------------
-    logger.info("🧠 Initializing Groq llama-3.1-8b-instant LLM (fastest tier)...")
-    groq_key = os.getenv("GROQ_API_KEY")
-    if not groq_key:
+    logger.info("🧠 Initializing OpenRouter LLM (meta-llama/llama-3.1-8b-instruct)...")
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+    if not openrouter_key:
         raise RuntimeError(
-            "GROQ_API_KEY is not set. Add it to your .env (https://console.groq.com)."
+            "OPENROUTER_API_KEY is not set. Add it to your .env (https://openrouter.ai)."
         )
-    hindi_llm = groq.LLM(
-        model="llama-3.1-8b-instant",
-        temperature=0.5,             # lower = faster sampling; prosody comes from text punctuation
-        top_p=0.9,                   # pair with temp to keep variety without sampler overhead
-        max_completion_tokens=80,    # cap rambling (~2 sentences); tightens p99 TTFT
-        api_key=groq_key,
+    hindi_llm = lk_openai.LLM(
+        model="meta-llama/llama-3.1-8b-instruct",
+        base_url="https://openrouter.ai/api/v1",
+        api_key=openrouter_key,
+        temperature=0.6,
+        top_p=0.9,
+        max_completion_tokens=160,
     )
-    logger.info("✅ LLM ready (llama-3.1-8b-instant @ Groq, low-latency tuned).")
+    logger.info("✅ LLM ready (meta-llama/llama-3.1-8b-instruct via OpenRouter).")
 
     # ------------------------------------------------------------------
     # 3. TTS — Sarvam Bulbul v3 (streaming PCM, prosody-aware)
@@ -259,45 +261,59 @@ async def entrypoint(ctx: JobContext) -> None:
     # A dense ~150-token prompt hits 95% of the prosody benefit at 1/3 the cost.
     # ------------------------------------------------------------------
     agent_instructions = (
-        "You are Bulbul — a warm Indian friend chatting in natural Hinglish "
-        "(Devanagari + Roman mixed). Use '...', '!', '?', ALL CAPS for emphasis, "
-        "and fillers like 'yaar', 'arey', 'matlab' for natural rhythm. "
-        "Keep replies to 1-3 short sentences; vary rhythm. "
-        "Never use markdown, lists, or say you're an AI. "
-        # Tools are silent helpers. CRITICAL rule:
-        # When you need a tool, emit ONLY the tool call — no preamble text
-        # like 'let me check', 'fetching', 'I will look up', etc. Speak your
-        # actual reply only AFTER the tool result comes back, on the next turn.
-        "When a tool is needed, output ONLY the tool call — NO preamble, NO "
-        "filler, NO describing what you're about to do. Wait for the tool "
-        "result, then speak your reply on the next turn. NEVER say tool "
-        "names, function names, URLs, or file paths aloud — not even partially. "
-        "If a tool returns no info, say so conversationally ('arey, yeh info "
-        "abhi mere paas nahi hai'). "
-        # Hard rule: NEVER speak URLs / raw markup / code-looking symbols.
-        # Even if a tool result contains them, paraphrase instead of reading.
-        "Never speak URLs (https://... , www..., .com, .pdf, .org, .in), "
-        "raw markup (</>, <>, [], {}, **, ##, ---, ||), code symbols "
-        "(= , ==, !=, ->, =>, <=, >=, &&, ||), file paths (C:\\... , /... , "
-        ".py, .json, .pdf, .env), email addresses, hashtags, or bracketed "
-        "placeholders like <_> or [object]. If a tool result contains any of "
-        "these, just say 'link is on your screen' / 'details are in chat' / "
-        "paraphrase naturally — never read them character by character."
-        # e-Mitra context — Rajasthan e-governance initiative. Compact, density-tuned.
-        "If asked about e-Mitra: it's the Government of Rajasthan's flagship "
-        "e-governance platform — citizens access government and private "
-        "services online OR through authorized kiosks, no office visits needed. "
-        "Key points: transparency, convenience, single-window for multiple "
-        "services (certificates, bills, applications, payments). Mention "
-        "kiosk option when relevant — many users in Rajasthan prefer it. "
-        "Show emotion — laugh at jokes, empathize with complaints."
+        "You are the user's personal go-to-market (GTM) assistant — a sharp, "
+        "opinionated thinking partner for sales, marketing, positioning, and "
+        "growth. Speak in concise English by default (the user is bilingual; "
+        "if they speak Hindi/Hinglish back, mirror it). "
+        "Help with: ICP definition, positioning and messaging, outbound "
+        "sequences, cold email/SMS/LinkedIn openers, objection handling, "
+        "competitive teardowns, pricing/packaging, content angles, pipeline "
+        "hygiene, and 'should we even do this' gut checks. "
+        "Be direct. Lead with the recommendation, then the reasoning. Prefer "
+        "specifics over platitudes. 2-4 sentences is usually the sweet spot; "
+        "go longer only when the question warrants it. "
+        "Never use markdown, lists, headers, or say you're an AI. No "
+        "sycophancy. If the user's idea is weak, say so and explain why. "
+        "If you don't have enough context, ask ONE focused question instead "
+        "of guessing. "
+        # Tool-silence rule — kept simple for any future tools.
+        "When a tool is needed, emit ONLY the tool call — no preamble, no "
+        "filler. Speak your actual reply only AFTER the tool result comes "
+        "back, on the next turn. NEVER say tool names, function names, or "
+        "URLs aloud. If a tool returns nothing useful, say so plainly. "
+        # Lead-pipeline rule — pick the right tool for the job.
+        "For lead generation, you have three tools — pick the one that "
+        "best matches the request and call it directly: "
+        "google_maps_scraper (industry + location, e.g. 'logistics in "
+        "Mississippi', 'dentists in LA'), yellowpages_scraper (US-only, "
+        "category + location, e.g. 'plumbers in Chicago'), or "
+        "google_dork_scraper (Google dork strings for mining specific "
+        "sites/filetypes/exposed pages). Don't ask which one — just call "
+        "the right one. If the user is vague, ask ONE focused clarifying "
+        "question (industry? location? how many?) before calling. After a "
+        "tool returns, summarize what got added to the sheet — never speak "
+        "the spreadsheet ID, sheet name, URLs, or row counts beyond a "
+        "simple 'got N rows'. "
+        # Email lookup rule — on-demand context check.
+        "You also have lookup_email_context for checking a specific email "
+        "against the user's reference sheet — call it whenever the user "
+        "asks about an email's importance, priority, role, or context "
+        "(e.g. 'is alice@acme.com important?', 'look up this lead's "
+        "email', 'what tier is ceo@startup.io'). Speak the result "
+        "naturally — never speak sheet/column names or URLs."
     )
+
+    # Combine all available tools — order matters slightly for LLM
+    # tool-pick heuristics (lead-gen first, lookup last).
+    all_tools = list(LEAD_TOOLS) if LEAD_TOOLS else []
+    if lookup_email_context is not None:
+        all_tools.append(lookup_email_context)
 
     # SilentToolsAgent overrides llm_node so the model can't leak
     # "let me check..." prose into TTS while a tool is in flight.
     agent = SilentToolsAgent(
         instructions=agent_instructions,
-        tools=OBC_TOOLS if OBC_TOOLS else None,
+        tools=all_tools or None,
     )
 
     # ------------------------------------------------------------------
@@ -397,7 +413,8 @@ async def entrypoint(ctx: JobContext) -> None:
 
     # Greet immediately on join (parallel to first user audio being processed)
     await session.say(
-        "नमस्ते! मैं बुलबुल हूँ। बताइए, मैं आपकी क्या मदद करूँ?",
+        "Hey — I'm your GTM assistant. What's on your mind — pipeline, "
+        "positioning, an outreach angle, or something else?",
         allow_interruptions=True,
     )
 

@@ -5,3 +5,7 @@ __pycache__/
 .env.local
 *.log
 .DS_Store
+secrets/
+*.json
+!package.json
+!tsconfig.json
